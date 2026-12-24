@@ -1,0 +1,362 @@
+// Host test for vani-json: `vanic run test/host_test.vani`.
+// The byte accessors the package declares are supplied here (a consumer).
+
+use "../src/lib.vani";
+
+#[inline]
+#[no_mangle]
+fn buf_write_byte(buf: mut ref i64, offset: u32, value: u32) -> u32 {
+  let _ = mmio_write_u8(ref_addr(buf) + (offset as i64), value as u8);
+  return 0 as u32;
+}
+#[inline]
+#[no_mangle]
+fn buf_read_byte(buf: mut ref i64, offset: u32) -> u32 {
+  return mmio_read_u8(ref_addr(buf) + (offset as i64)) as u32;
+}
+
+static DOC: [u8; 8192];
+static ST: [u8; 96];
+static OUT: [u8; 8192];
+static WS: [u8; 96];
+static DEC: [u8; 256];
+
+fn doc() -> mut ref i64 { return addr_ref(DOC); }
+fn st() -> mut ref i64 { return addr_ref(ST); }
+fn out() -> mut ref i64 { return addr_ref(OUT); }
+fn ws() -> mut ref i64 { return addr_ref(WS); }
+fn dec() -> mut ref i64 { return addr_ref(DEC); }
+
+// copy s into DOC; its length
+fn load(s: Str) -> i64 {
+  let n: i64 = str_len_bytes(s);
+  let i: i64 = 0;
+  while i < n { let _ = buf_write_byte(doc(), i as u32, str_byte_at(s, i) as u32); i = i + 1; }
+  return n;
+}
+fn validate(s: Str) -> i64 {
+  let n: i64 = load(s);
+  return json_validate(st(), doc(), 0, n, 0);
+}
+
+static FAILS: [u8; 8];
+fn fails() -> i64 { return mmio_read_u32(FAILS) as i64; }
+fn check(ok: bool, what: Str) -> i64 {
+  if !ok {
+    print "FAIL: ", what;
+    let _ = mmio_write_u32(FAILS, (fails() + 1) as u32);
+  }
+  return 0;
+}
+
+fn valid(s: Str) -> i64 {
+  let r: i64 = validate(s);
+  if r != 0 { print "  got ", r, " at ", json_err_pos(st()); }
+  return check(r == 0, s);
+}
+fn invalid(s: Str, want: i64) -> i64 {
+  let r: i64 = validate(s);
+  if r != want { print "  got ", r, ", want ", want; }
+  return check(r == want, s);
+}
+
+fn test_validation() -> i64 {
+  let _ = valid("{}");
+  let _ = valid("[]");
+  let _ = valid("0");
+  let _ = valid("-0");
+  let _ = valid("  \"x\"  ");
+  let _ = valid("true");
+  let _ = valid("null");
+  let _ = valid("[1,2.5,-3e10,4E+2,5e-1,0.0]");
+  let _ = valid("{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}");
+  let _ = valid("{\"esc\":\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00e9\\uD83D\\uDE00\"}");
+  let _ = valid("[[[[[[[[[[1]]]]]]]]]]");
+  let _ = valid("\n\t{ \"k\" : [ ] , \"l\" : { } }\r\n");
+  let _ = invalid("", JSON_ERR_TRUNCATED);
+  let _ = invalid("   ", JSON_ERR_TRUNCATED);
+  let _ = invalid("{", JSON_ERR_TRUNCATED);
+  let _ = invalid("[1,", JSON_ERR_TRUNCATED);
+  let _ = invalid("\"abc", JSON_ERR_TRUNCATED);
+  let _ = invalid("{\"a\" 1}", JSON_ERR_SYNTAX);
+  let _ = invalid("{\"a\":1,}", JSON_ERR_SYNTAX);
+  let _ = invalid("[1,]", JSON_ERR_SYNTAX);
+  let _ = invalid("[,1]", JSON_ERR_SYNTAX);
+  let _ = invalid("{,}", JSON_ERR_SYNTAX);
+  let _ = invalid("{1:2}", JSON_ERR_SYNTAX);
+  let _ = invalid("[1 2]", JSON_ERR_SYNTAX);
+  let _ = invalid("[1}", JSON_ERR_SYNTAX);
+  let _ = invalid("{\"a\":1]", JSON_ERR_SYNTAX);
+  let _ = invalid("01", JSON_ERR_TRAILING);
+  let _ = invalid("1 2", JSON_ERR_TRAILING);
+  let _ = invalid("{}x", JSON_ERR_TRAILING);
+  let _ = invalid("-", JSON_ERR_TRUNCATED);
+  let _ = invalid("-a", JSON_ERR_SYNTAX);
+  let _ = invalid("1.", JSON_ERR_TRUNCATED);
+  let _ = invalid("1.e5", JSON_ERR_SYNTAX);
+  let _ = invalid(".5", JSON_ERR_SYNTAX);
+  let _ = invalid("1e", JSON_ERR_TRUNCATED);
+  let _ = invalid("+1", JSON_ERR_SYNTAX);
+  let _ = invalid("tru", JSON_ERR_TRUNCATED);
+  let _ = invalid("trux", JSON_ERR_SYNTAX);
+  let _ = invalid("nul", JSON_ERR_TRUNCATED);
+  let _ = invalid("'a'", JSON_ERR_SYNTAX);
+  let _ = invalid("\"a\tb\"", JSON_ERR_SYNTAX);         // raw control character
+  let _ = invalid("\"\\x\"", JSON_ERR_SYNTAX);
+  let _ = invalid("\"\\u12G4\"", JSON_ERR_SYNTAX);
+  let _ = invalid("\"\\uD800\"", JSON_ERR_UTF8);        // lone high surrogate
+  let _ = invalid("\"\\uDC00\"", JSON_ERR_UTF8);        // lone low surrogate
+  let _ = invalid("\"\\uD800\\u0041\"", JSON_ERR_UTF8); // high + non-low
+  return 0;
+}
+
+// raw bytes for the UTF-8 checks
+fn load_bytes(b0: i64, b1: i64, b2: i64, b3: i64, b4: i64, b5: i64, n: i64) -> i64 {
+  let _ = buf_write_byte(doc(), 0 as u32, b0 as u32);
+  let _ = buf_write_byte(doc(), 1 as u32, b1 as u32);
+  let _ = buf_write_byte(doc(), 2 as u32, b2 as u32);
+  let _ = buf_write_byte(doc(), 3 as u32, b3 as u32);
+  let _ = buf_write_byte(doc(), 4 as u32, b4 as u32);
+  let _ = buf_write_byte(doc(), 5 as u32, b5 as u32);
+  return n;
+}
+fn test_utf8() -> i64 {
+  // "<seq>" with quotes around
+  let r: i64 = json_validate(st(), doc(), 0, load_bytes(34, 0xC3, 0xA9, 34, 0, 0, 4), 0);
+  let _ = check(r == 0, "utf8: e-acute");
+  r = json_validate(st(), doc(), 0, load_bytes(34, 0xC0, 0xAF, 34, 0, 0, 4), 0);
+  let _ = check(r == JSON_ERR_UTF8, "utf8: overlong 2-byte refused");
+  r = json_validate(st(), doc(), 0, load_bytes(34, 0xE0, 0x80, 0xAF, 34, 0, 5), 0);
+  let _ = check(r == JSON_ERR_UTF8, "utf8: overlong 3-byte refused");
+  r = json_validate(st(), doc(), 0, load_bytes(34, 0xED, 0xA0, 0x80, 34, 0, 5), 0);
+  let _ = check(r == JSON_ERR_UTF8, "utf8: encoded surrogate refused");
+  r = json_validate(st(), doc(), 0, load_bytes(34, 0xF4, 0x90, 0x80, 0x80, 34, 6), 0);
+  let _ = check(r == JSON_ERR_UTF8, "utf8: above U+10FFFF refused");
+  r = json_validate(st(), doc(), 0, load_bytes(34, 0xF0, 0x9F, 0x98, 0x80, 34, 6), 0);
+  let _ = check(r == 0, "utf8: emoji accepted");
+  r = json_validate(st(), doc(), 0, load_bytes(34, 0x80, 34, 0, 0, 0, 3), 0);
+  let _ = check(r == JSON_ERR_UTF8, "utf8: stray continuation refused");
+  r = json_validate(st(), doc(), 0, load_bytes(34, 0xC3, 34, 0, 0, 0, 3), 0);
+  let _ = check(r == JSON_ERR_UTF8, "utf8: truncated sequence refused");
+  return 0;
+}
+
+fn test_depth() -> i64 {
+  // 64 levels pass, 65 fail; a caller limit of 3
+  let i: i64 = 0;
+  while i < 64 { let _ = buf_write_byte(doc(), i as u32, 91 as u32); let _ = buf_write_byte(doc(), (64 + i) as u32, 93 as u32); i = i + 1; }
+  let _ = check(json_validate(st(), doc(), 0, 128, 0) == 0, "depth 64 accepted");
+  i = 0;
+  while i < 65 { let _ = buf_write_byte(doc(), i as u32, 91 as u32); let _ = buf_write_byte(doc(), (65 + i) as u32, 93 as u32); i = i + 1; }
+  let _ = check(json_validate(st(), doc(), 0, 130, 0) == JSON_ERR_DEPTH, "depth 65 refused");
+  let n: i64 = load("[[[1]]]");
+  let _ = check(json_validate(st(), doc(), 0, n, 3) == 0, "depth 3 within a limit of 3");
+  n = load("[[[[1]]]]");
+  let _ = check(json_validate(st(), doc(), 0, n, 3) == JSON_ERR_DEPTH, "depth 4 over a limit of 3");
+  // a 5000-byte string is over the token limit
+  let _ = buf_write_byte(doc(), 0 as u32, 34 as u32);
+  i = 1;
+  while i < 5001 { let _ = buf_write_byte(doc(), i as u32, 97 as u32); i = i + 1; }
+  let _ = buf_write_byte(doc(), 5001 as u32, 34 as u32);
+  let _ = check(json_validate(st(), doc(), 0, 5002, 0) == JSON_ERR_TOO_LONG, "string over JSON_MAX_TOKEN refused");
+  return 0;
+}
+
+fn test_tokens() -> i64 {
+  let n: i64 = load("{\"name\":\"dhruva\",\"n\":-42,\"big\":9223372036854775807,\"min\":-9223372036854775808,\"over\":9223372036854775808,\"f\":1.5,\"skip\":{\"x\":[1,{\"y\":2}]},\"ok\":true}");
+  let _ = json_init(st(), 0, 0);
+  let _ = check(json_next(st(), doc(), n) == JSON_OBJ_BEGIN, "tok: {");
+  let _ = check(json_next(st(), doc(), n) == JSON_KEY, "tok: key");
+  let _ = check(json_tok_is(st(), doc(), "name"), "tok: key is name");
+  let _ = check(json_next(st(), doc(), n) == JSON_STRING, "tok: string");
+  let _ = check(json_tok_is(st(), doc(), "dhruva"), "tok: value dhruva");
+  let _ = json_next(st(), doc(), n);
+  let _ = check(json_next(st(), doc(), n) == JSON_NUMBER, "tok: number");
+  let _ = check(json_num_fits(st(), doc()) && (json_num_i64(st(), doc()) == (0 - 42)), "tok: -42");
+  let _ = json_next(st(), doc(), n);
+  let _ = json_next(st(), doc(), n);
+  let _ = check(json_num_fits(st(), doc()) && (json_num_i64(st(), doc()) == 9223372036854775807), "tok: i64 max");
+  let _ = json_next(st(), doc(), n);
+  let _ = json_next(st(), doc(), n);
+  let _ = check(json_num_fits(st(), doc()) && (json_num_i64(st(), doc()) == (0 - 9223372036854775807 - 1)), "tok: i64 min");
+  let _ = json_next(st(), doc(), n);
+  let _ = json_next(st(), doc(), n);
+  let _ = check(!json_num_fits(st(), doc()), "tok: 2^63 does not fit");
+  let _ = json_next(st(), doc(), n);
+  let _ = check(json_next(st(), doc(), n) == JSON_NUMBER, "tok: 1.5");
+  let _ = check(!json_num_is_int(st(), doc()), "tok: 1.5 is not an integer");
+  let _ = json_next(st(), doc(), n);
+  let t: i64 = json_next(st(), doc(), n);
+  let _ = check(t == JSON_OBJ_BEGIN, "tok: skip target");
+  let _ = check(json_skip(st(), doc(), n, t) == 0, "tok: skip a nested value");
+  let _ = check(json_next(st(), doc(), n) == JSON_KEY, "tok: key after skip");
+  let _ = check(json_tok_is(st(), doc(), "ok"), "tok: key ok");
+  let _ = check(json_next(st(), doc(), n) == JSON_TRUE, "tok: true");
+  let _ = check(json_next(st(), doc(), n) == JSON_OBJ_END, "tok: }");
+  let _ = check(json_next(st(), doc(), n) == JSON_END, "tok: end");
+  let _ = check(json_next(st(), doc(), n) == JSON_END, "tok: end again");
+  // a sticky error
+  n = load("[1,,2]");
+  let _ = json_init(st(), 0, 0);
+  let _ = json_next(st(), doc(), n);
+  let _ = json_next(st(), doc(), n);
+  let _ = check(json_next(st(), doc(), n) == JSON_ERR_SYNTAX, "sticky: error");
+  let _ = check(json_next(st(), doc(), n) == JSON_ERR_SYNTAX, "sticky: stays");
+  let _ = check(json_err_pos(st()) == 3, "sticky: position");
+  return 0;
+}
+
+fn test_decode() -> i64 {
+  let n: i64 = load("\"a\\n\\u00e9\\uD83D\\uDE00\\\"\"");
+  let _ = json_init(st(), 0, 0);
+  let _ = check(json_next(st(), doc(), n) == JSON_STRING, "decode: string");
+  let d: i64 = json_str_decode(st(), doc(), dec(), 256);
+  // a \n e9 (2 bytes) U+1F600 (4 bytes) "
+  let _ = check(d == 9, "decode: length");
+  let _ = check(buf_read_byte(dec(), 1 as u32) == (10 as u32), "decode: newline");
+  let _ = check((buf_read_byte(dec(), 2 as u32) == (0xC3 as u32)) && (buf_read_byte(dec(), 3 as u32) == (0xA9 as u32)), "decode: e-acute");
+  let _ = check((buf_read_byte(dec(), 4 as u32) == (0xF0 as u32)) && (buf_read_byte(dec(), 7 as u32) == (0x80 as u32)), "decode: emoji");
+  let _ = check(buf_read_byte(dec(), 8 as u32) == (34 as u32), "decode: quote");
+  let _ = check(json_str_decode(st(), doc(), dec(), 5) == (0 - 1), "decode: too small refused");
+  return 0;
+}
+
+// what the writer produced, as a Str-comparable check
+fn out_is(s: Str) -> bool {
+  let l: i64 = json_w_len(ws());
+  if l != str_len_bytes(s) { print "  writer produced ", l, " bytes"; return false; }
+  let i: i64 = 0;
+  while i < l { if (buf_read_byte(out(), i as u32) as i64) != str_byte_at(s, i) { return false; } i = i + 1; }
+  return true;
+}
+
+fn test_writer() -> i64 {
+  let _ = json_w_init(ws(), 8192);
+  let _ = json_w_obj_begin(ws(), out());
+  let _ = json_w_key(ws(), out(), "name");
+  let _ = json_w_str(ws(), out(), "dh\"ru\\va\n");
+  let _ = json_w_key(ws(), out(), "n");
+  let _ = json_w_i64(ws(), out(), 0 - 9223372036854775807 - 1);
+  let _ = json_w_key(ws(), out(), "z");
+  let _ = json_w_i64(ws(), out(), 0);
+  let _ = json_w_key(ws(), out(), "list");
+  let _ = json_w_arr_begin(ws(), out());
+  let _ = json_w_i64(ws(), out(), 1);
+  let _ = json_w_bool(ws(), out(), true);
+  let _ = json_w_null(ws(), out());
+  let _ = json_w_obj_begin(ws(), out());
+  let _ = json_w_obj_end(ws(), out());
+  let _ = json_w_raw_str(ws(), out(), "2.5");
+  let _ = json_w_arr_end(ws(), out());
+  let _ = json_w_obj_end(ws(), out());
+  let _ = check(json_w_ok(ws()), "writer: ok");
+  let _ = check(out_is("{\"name\":\"dh\\\"ru\\\\va\\n\",\"n\":-9223372036854775808,\"z\":0,\"list\":[1,true,null,{},2.5]}"), "writer: exact output");
+  // the output parses
+  let l: i64 = json_w_len(ws());
+  let _ = check(json_validate(st(), out(), 0, l, 0) == 0, "writer: output is valid JSON");
+  // misuse and overflow are sticky errors
+  let _ = json_w_init(ws(), 8192);
+  let _ = json_w_key(ws(), out(), "k");
+  let _ = check(!json_w_ok(ws()), "writer: key outside an object refused");
+  let _ = json_w_init(ws(), 4);
+  let _ = json_w_str(ws(), out(), "toolong");
+  let _ = check(!json_w_ok(ws()), "writer: overflow detected");
+  let _ = check(json_w_len(ws()) <= 4, "writer: never past capacity");
+  // NDJSON
+  let _ = json_w_init(ws(), 8192);
+  let _ = json_w_obj_begin(ws(), out());
+  let _ = json_w_key(ws(), out(), "t");
+  let _ = json_w_i64(ws(), out(), 1);
+  let _ = json_w_obj_end(ws(), out());
+  let _ = json_w_newline(ws(), out());
+  let _ = json_w_arr_begin(ws(), out());
+  let _ = json_w_arr_end(ws(), out());
+  let _ = json_w_newline(ws(), out());
+  let _ = check(out_is("{\"t\":1}\n[]\n"), "ndjson: writer");
+  return 0;
+}
+
+fn test_ndjson() -> i64 {
+  let n: i64 = load("{\"a\":1}\n\n  [2,3]\r\n\"x\"\n{bad}\n");
+  let p: i64 = 0;
+  let good: i64 = 0;
+  let bad: i64 = 0;
+  let lines: i64 = 0;
+  while (p < n) && (lines < 10) {
+    let e: i64 = ndjson_line_end(doc(), n, p);
+    if !ndjson_blank(doc(), p, e) {
+      if json_validate(st(), doc(), p, e, 0) == 0 { good = good + 1; } else { bad = bad + 1; }
+    }
+    p = e + 1;
+    lines = lines + 1;
+  }
+  let _ = check((good == 3) && (bad == 1), "ndjson: 3 good lines, 1 bad, blank skipped");
+  return 0;
+}
+
+// Deterministic mutation fuzz: random edits of valid documents must never
+// make the parser read outside [0, n) or loop, and every token span must
+// lie inside the document.
+static RNG: [u8; 8];
+fn rnd() -> i64 {
+  let x: i64 = (mmio_read_u32(RNG) as i64);
+  x = (x * 1103515245 + 12345) & 0x7FFFFFFF;
+  let _ = mmio_write_u32(RNG, x as u32);
+  return x >> 8;
+}
+fn test_fuzz() -> i64 {
+  let _ = mmio_write_u32(RNG, 12345 as u32);
+  let seeds: i64 = 0;
+  let bad_span: i64 = 0;
+  let accepted: i64 = 0;
+  let round: i64 = 0;
+  while round < 3000 {
+    let n: i64 = load("{\"k\":[1,-2.5e3,\"s\\u00e9\\n\",true,null,{\"x\":{}}],\"\\uD83D\\uDE00\":false}");
+    let edits: i64 = 1 + (rnd() % 4);
+    let e: i64 = 0;
+    while (e < edits) && (n > 0) {
+      let pos: i64 = rnd() % n;
+      let kind: i64 = rnd() % 3;
+      if kind == 0 { let _ = buf_write_byte(doc(), pos as u32, (rnd() % 256) as u32); }
+      else if kind == 1 { n = pos; }                       // truncate
+      else { let _ = buf_write_byte(doc(), pos as u32, str_byte_at("{}[]\",:\\ 0-eE.tfnu", rnd() % 19) as u32); }
+      e = e + 1;
+    }
+    let _ = json_init(st(), 0, 8);
+    let t: i64 = 0;
+    let steps: i64 = 0;
+    let go: bool = true;
+    while go && (steps < 200) {
+      t = json_next(st(), doc(), n);
+      if t < 0 { go = false; }
+      else if t == JSON_END { go = false; accepted = accepted + 1; }
+      else {
+        let s: i64 = json_tok_start(st());
+        let l: i64 = json_tok_len(st());
+        if (s < 0) || (l < 0) || ((s + l) > n) { bad_span = bad_span + 1; }
+        if (t == JSON_STRING) || (t == JSON_KEY) { let _ = json_str_decode(st(), doc(), dec(), 256); }
+        if t == JSON_NUMBER { let _ = json_num_i64(st(), doc()); }
+      }
+      steps = steps + 1;
+    }
+    let _ = check(steps < 200, "fuzz: parser terminates");
+    seeds = seeds + 1;
+    round = round + 1;
+  }
+  let _ = check(bad_span == 0, "fuzz: every token span inside the document");
+  print "fuzz: ", seeds, " mutated documents, ", accepted, " still valid, 0 out-of-range spans";
+  return 0;
+}
+
+fn main() -> i64 {
+  let _ = test_validation();
+  let _ = test_utf8();
+  let _ = test_depth();
+  let _ = test_tokens();
+  let _ = test_decode();
+  let _ = test_writer();
+  let _ = test_ndjson();
+  let _ = test_fuzz();
+  if fails() == 0 { print "json: all host tests PASS"; } else { print "json: ", fails(), " FAILED"; }
+  return if fails() == 0 { 0 } else { 1 };
+}
