@@ -911,6 +911,16 @@ fn json_w_raw_str(w: mut ref i64, out: mut ref i64, s: Str) -> i64 {
   if l > JSON_MAX_TOKEN { let _ = js_set(w, JW_ERR, 1); }
   return 0;
 }
+// Streaming (0.1.1): once the caller has taken out[0 .. json_w_len(w)) --
+// written it to a file or socket -- start filling `out` from offset 0 again.
+// Nesting, commas and the error state carry on, so a document of any size
+// goes out through a small buffer. Check json_w_len before each call: a
+// single call can add up to 6 x JSON_MAX_TOKEN bytes (an escaped string).
+#[bounded_stack(bytes=152)]
+#[wcet(cycles=296)]
+fn json_w_drain(w: mut ref i64) -> i64 {
+  return js_set(w, JW_LEN, 0);
+}
 // NDJSON: end the current top-level value with '\n' (only at depth 0)
 #[bounded_stack(bytes=248)]
 #[wcet(cycles=1471)]

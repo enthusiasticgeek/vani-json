@@ -80,6 +80,12 @@ if json_w_ok(w) { /* json_w_len(w) bytes in out */ }
 Commas, colons and string escaping are handled by the writer. Running out
 of room, or calls in the wrong order (a key outside an object, closing
 what is not open), set a sticky error: check `json_w_ok` once at the end.
+**Streaming** (0.1.1): after taking `out[0 .. json_w_len(w))` (into a
+file or socket), `json_w_drain(w)` starts filling `out` from 0 again while
+nesting and commas carry on, so a document of any size goes out through a
+small buffer. Check `json_w_len` before each call: one call can add up to
+6 x 4096 bytes (a maximal escaped string).
+
 `json_w_str_buf` / `json_w_key_buf` write bytes from a buffer and refuse
 invalid UTF-8; `json_w_raw_str` writes pre-encoded JSON (e.g. `2.5`).
 
@@ -123,12 +129,17 @@ the real cost is proportional to the bytes read.
 - `vanic run test/host_test.vani`: valid and invalid documents (each error
   kind), UTF-8 edge cases, depth and token limits, every token type,
   integer edges (i64 min/max, overflow), string decoding, the writer
-  (exact output, misuse, overflow), NDJSON, and a deterministic mutation
+  (exact output, misuse, overflow, streaming through a 16-byte buffer), NDJSON, and a deterministic mutation
   fuzz loop (3000 documents: the parser always terminates and every token
   span lies inside the document).
 - `python3 test/diff_test.py [count] [seed]`: differential test against
   Python's `json`, made strict to the same rules (12,000 generated and
   mutated documents across seeds 1-3, 0 disagreements).
+
+## Changes
+
+- 0.1.1: `json_w_drain` (streaming output).
+- 0.1.0: first release.
 
 ## License
 

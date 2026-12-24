@@ -276,6 +276,44 @@ fn test_writer() -> i64 {
   return 0;
 }
 
+// the same document through a 16-byte buffer, drained after every call,
+// must come out byte for byte as the one-shot writer's
+static CAT: [u8; 512];
+static CATN: [u8; 8];
+fn cat_take() -> i64 {
+  let l: i64 = json_w_len(ws());
+  let base: i64 = mmio_read_u32(CATN) as i64;
+  let i: i64 = 0;
+  while i < l { let _ = mmio_write_u8(CAT + base + i, buf_read_byte(out(), i as u32) as u8); i = i + 1; }
+  let _ = mmio_write_u32(CATN, (base + l) as u32);
+  return json_w_drain(ws());
+}
+fn test_drain() -> i64 {
+  let _ = mmio_write_u32(CATN, 0 as u32);
+  let _ = json_w_init(ws(), 16);
+  let _ = json_w_obj_begin(ws(), out()); let _ = cat_take();
+  let _ = json_w_key(ws(), out(), "events"); let _ = cat_take();
+  let _ = json_w_arr_begin(ws(), out()); let _ = cat_take();
+  let k: i64 = 0;
+  while k < 3 {
+    let _ = json_w_obj_begin(ws(), out()); let _ = cat_take();
+    let _ = json_w_key(ws(), out(), "ts"); let _ = cat_take();
+    let _ = json_w_i64(ws(), out(), 1000 * k); let _ = cat_take();
+    let _ = json_w_obj_end(ws(), out()); let _ = cat_take();
+    k = k + 1;
+  }
+  let _ = json_w_arr_end(ws(), out()); let _ = cat_take();
+  let _ = json_w_obj_end(ws(), out()); let _ = cat_take();
+  let _ = check(json_w_ok(ws()), "drain: no error through a 16-byte buffer");
+  let want: Str = "{\"events\":[{\"ts\":0},{\"ts\":1000},{\"ts\":2000}]}";
+  let n: i64 = mmio_read_u32(CATN) as i64;
+  let same: bool = n == str_len_bytes(want);
+  let i: i64 = 0;
+  while same && (i < n) { if (mmio_read_u8(CAT + i) as i64) != str_byte_at(want, i) { same = false; } i = i + 1; }
+  let _ = check(same, "drain: the pieces join to the exact document");
+  return 0;
+}
+
 fn test_ndjson() -> i64 {
   let n: i64 = load("{\"a\":1}\n\n  [2,3]\r\n\"x\"\n{bad}\n");
   let p: i64 = 0;
@@ -355,6 +393,7 @@ fn main() -> i64 {
   let _ = test_tokens();
   let _ = test_decode();
   let _ = test_writer();
+  let _ = test_drain();
   let _ = test_ndjson();
   let _ = test_fuzz();
   if fails() == 0 { print "json: all host tests PASS"; } else { print "json: ", fails(), " FAILED"; }
