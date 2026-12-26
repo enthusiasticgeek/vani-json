@@ -357,7 +357,7 @@ fn test_fuzz() -> i64 {
       let kind: i64 = rnd() % 3;
       if kind == 0 { let _ = buf_write_byte(doc(), pos as u32, (rnd() % 256) as u32); }
       else if kind == 1 { n = pos; }                       // truncate
-      else { let _ = buf_write_byte(doc(), pos as u32, str_byte_at("{}[]\",:\\ 0-eE.tfnu", rnd() % 19) as u32); }
+      else { let _ = buf_write_byte(doc(), pos as u32, str_byte_at("{}[]\",:\\ 0-eE.tfnu", rnd() % 18) as u32); }
       e = e + 1;
     }
     let _ = json_init(st(), 0, 8);
